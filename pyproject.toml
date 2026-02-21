@@ -19,6 +19,7 @@ murmur = "murmur.cli:main"
 
 [dependency-groups]
 dev = [
+  "pytest>=8.3.0",
   "ruff>=0.11.0",
 ]
 

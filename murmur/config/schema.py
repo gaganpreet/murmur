@@ -52,6 +52,7 @@ class RealtimeConfig:
     sentence_boundary_finalize: bool = True
     patch_interval_ms: int = 350
     freeze_on_focus_change: bool = True
+    silence_rms_threshold: float = 0.008
 
 
 @dataclass(slots=True)
@@ -135,15 +136,12 @@ class AppConfig:
                 stability_threshold=realtime_raw.get("stability_threshold", 0.86),
                 min_commit_chars=realtime_raw.get("min_commit_chars", 6),
                 max_live_tail_chars=realtime_raw.get("max_live_tail_chars", 32),
-                max_backspaces_per_patch=realtime_raw.get(
-                    "max_backspaces_per_patch", 24
-                ),
+                max_backspaces_per_patch=realtime_raw.get("max_backspaces_per_patch", 24),
                 finalize_on_silence_ms=realtime_raw.get("finalize_on_silence_ms", 700),
-                sentence_boundary_finalize=realtime_raw.get(
-                    "sentence_boundary_finalize", True
-                ),
+                sentence_boundary_finalize=realtime_raw.get("sentence_boundary_finalize", True),
                 patch_interval_ms=realtime_raw.get("patch_interval_ms", 350),
                 freeze_on_focus_change=realtime_raw.get("freeze_on_focus_change", True),
+                silence_rms_threshold=realtime_raw.get("silence_rms_threshold", 0.008),
             ),
             llm=LlmConfig(
                 engine=llm_raw.get("engine", "ollama"),

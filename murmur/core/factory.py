@@ -11,6 +11,8 @@ from murmur.plugins.llm.base import LlmPlugin
 from murmur.plugins.llm.ollama_llm import OllamaLlm
 from murmur.plugins.llm.passthrough import PassthroughLlm
 from murmur.plugins.output.base import OutputPlugin
+from murmur.plugins.output.clipboard_output import ClipboardOutput
+from murmur.plugins.output.resilient_output import ResilientOutput
 from murmur.plugins.output.stdout_output import StdoutOutput
 from murmur.plugins.output.wtype_output import WtypeOutput
 from murmur.plugins.stt.base import SttPlugin
@@ -36,10 +38,15 @@ def build_stt(config: AppConfig) -> SttPlugin:
 
 
 def build_output(config: AppConfig) -> OutputPlugin:
-    if config.output.engine == "wtype" and shutil.which("wtype") is not None:
-        return WtypeOutput()
     if config.output.engine == "wtype":
-        return StdoutOutput()
+        primary: OutputPlugin = (
+            WtypeOutput() if shutil.which("wtype") is not None else StdoutOutput()
+        )
+
+        if config.output.fallback_clipboard and shutil.which("wl-copy") is not None:
+            return ResilientOutput(primary=primary, fallback=ClipboardOutput())
+        return primary
+
     if config.output.engine == "stdout":
         return StdoutOutput()
     raise ValueError(f"Unsupported output engine: {config.output.engine}")
