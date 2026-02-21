@@ -59,6 +59,8 @@ class Orchestrator:
         chunk_count = 0
         last_speech_at = time.monotonic()
         had_transcript_activity = False
+        pending_partial: str | None = None
+        last_patch_at = time.monotonic()
         last_report = time.monotonic()
         try:
             while True:
@@ -66,12 +68,16 @@ class Orchestrator:
                 paused = self._components.input.is_paused()
 
                 if paused and not was_paused:
+                    self._flush_pending_partial(pending_partial)
+                    pending_partial = None
                     self._finalize_session()
                     had_transcript_activity = False
                 if (not paused) and was_paused:
                     self._start_session()
                     last_speech_at = now
                     had_transcript_activity = False
+                    pending_partial = None
+                    last_patch_at = now
                 was_paused = paused
 
                 if paused:
@@ -87,19 +93,28 @@ class Orchestrator:
                 partial = self._components.stt.ingest(chunk)
                 if partial:
                     self._components.metrics.mark_first_token()
-                    patch = self._components.commit_engine.update_partial(partial)
-                    self._apply_patch(patch)
+                    pending_partial = partial
                     had_transcript_activity = True
+
+                patch_interval_s = self._config.realtime.patch_interval_ms / 1000.0
+                if pending_partial is not None and now - last_patch_at >= patch_interval_s:
+                    patch = self._components.commit_engine.update_partial(pending_partial)
+                    self._apply_patch(patch)
+                    pending_partial = None
+                    last_patch_at = now
 
                 silence_ms = int((now - last_speech_at) * 1000)
                 if (
                     had_transcript_activity
                     and silence_ms >= self._config.realtime.finalize_on_silence_ms
                 ):
+                    self._flush_pending_partial(pending_partial)
+                    pending_partial = None
                     self._finalize_session()
                     self._start_session()
                     had_transcript_activity = False
                     last_speech_at = now
+                    last_patch_at = now
 
                 if now - last_report >= 1.0:
                     latency = self._components.metrics.first_token_latency_ms()
@@ -113,6 +128,7 @@ class Orchestrator:
             console.print("[yellow]stopping murmur[/yellow]")
         finally:
             if self._session_live:
+                self._flush_pending_partial(pending_partial)
                 self._finalize_session()
             self._components.audio.stop()
             self._components.input.stop()
@@ -157,6 +173,8 @@ class Orchestrator:
         mode = self._config.llm.mode
         if self._config.llm.engine == "passthrough" or mode == "off":
             return text
+        if mode == "sentence_end" and not text.rstrip().endswith((".", "!", "?")):
+            return text
         return self._components.llm.rewrite(
             text,
             self._config.llm.prompt,
@@ -166,3 +184,9 @@ class Orchestrator:
     def _is_spoken_chunk(self, chunk: np.ndarray) -> bool:
         rms = float(abs(chunk).mean())
         return rms >= self._config.realtime.silence_rms_threshold
+
+    def _flush_pending_partial(self, pending_partial: str | None) -> None:
+        if pending_partial is None:
+            return
+        patch = self._components.commit_engine.update_partial(pending_partial)
+        self._apply_patch(patch)
