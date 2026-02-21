@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from faster_whisper import WhisperModel
@@ -39,10 +40,14 @@ class FasterWhisperStream:
         self._last_partial_at = now
 
         audio = self._audio_buffer()
-        if audio.size < 4000:
+        min_samples = int((self.config.min_partial_audio_ms / 1000.0) * 16000)
+        if audio.size < min_samples:
             return None
 
-        text = self._decode(audio, beam_size=self.config.beam_size_partial)
+        window_samples = int(self.config.partial_window_s * 16000)
+        partial_audio = audio[-window_samples:] if window_samples > 0 else audio
+
+        text = self._decode(partial_audio, beam_size=self.config.beam_size_partial)
         if text == self._last_partial_text:
             return None
         self._last_partial_text = text
@@ -53,6 +58,25 @@ class FasterWhisperStream:
         if audio.size == 0:
             return ""
         return self._decode(audio, beam_size=self.config.beam_size_final)
+
+    def transcribe_file(self, audio_file: str) -> str:
+        source = Path(audio_file)
+        if not source.exists():
+            raise FileNotFoundError(f"Audio file not found: {source}")
+
+        segments, _ = self._model.transcribe(
+            str(source),
+            beam_size=self.config.beam_size_final,
+            language=self.config.language,
+            vad_filter=self.config.vad_filter,
+            condition_on_previous_text=False,
+            temperature=0.0,
+            without_timestamps=True,
+            no_speech_threshold=self.config.no_speech_threshold,
+            log_prob_threshold=self.config.log_prob_threshold,
+            compression_ratio_threshold=self.config.compression_ratio_threshold,
+        )
+        return " ".join(seg.text.strip() for seg in segments if seg.text).strip()
 
     def reset(self) -> None:
         self._buffer.clear()
@@ -71,5 +95,10 @@ class FasterWhisperStream:
             language=self.config.language,
             vad_filter=self.config.vad_filter,
             condition_on_previous_text=False,
+            temperature=0.0,
+            without_timestamps=True,
+            no_speech_threshold=self.config.no_speech_threshold,
+            log_prob_threshold=self.config.log_prob_threshold,
+            compression_ratio_threshold=self.config.compression_ratio_threshold,
         )
         return " ".join(seg.text.strip() for seg in segments if seg.text).strip()

@@ -1,0 +1,65 @@
+mode: realtime_assist
+
+input:
+  engine: evdev
+  hotkey:
+    enabled: true
+    key: KEY_CAPSLOCK
+    behavior: press_to_pause
+  audio:
+    backend: sounddevice
+    device: default
+    sample_rate: 16000
+    channels: 1
+    chunk_ms: 30
+    preroll_ms: 250
+
+stt:
+  engine: faster_whisper
+  model: tiny.en
+  device: auto
+  compute_type: int8
+  language: en
+  vad_filter: true
+  partial_interval_ms: 550
+  min_partial_audio_ms: 450
+  partial_window_s: 2.5
+  no_speech_threshold: 0.75
+  log_prob_threshold: -0.8
+  compression_ratio_threshold: 2.2
+  beam_size_final: 2
+  beam_size_partial: 1
+
+realtime:
+  commit_policy: stability_gated
+  stability_threshold: 0.88
+  min_commit_chars: 6
+  max_live_tail_chars: 24
+  max_backspaces_per_patch: 20
+  finalize_on_silence_ms: 900
+  sentence_boundary_finalize: true
+  patch_interval_ms: 300
+  freeze_on_focus_change: true
+  silence_rms_threshold: 0.015
+  speech_ratio_threshold: 2.8
+  noise_floor_alpha: 0.04
+  speech_hangover_ms: 420
+
+llm:
+  engine: ollama
+  model: phi3:mini
+  mode: pause_only
+  timeout_ms: 1600
+  prompt: >-
+    Clean up dictated text. Fix grammar and punctuation, remove filler words,
+    preserve meaning, output only corrected text.
+
+output:
+  engine: wtype
+  fallback_clipboard: true
+  typing_burst_chars: 24
+  typing_burst_delay_ms: 8
+
+runtime:
+  metrics: true
+  log_level: info

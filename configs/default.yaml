@@ -22,6 +22,11 @@ stt:
   language: en
   vad_filter: false
   partial_interval_ms: 400
+  min_partial_audio_ms: 700
+  partial_window_s: 8.0
+  no_speech_threshold: 0.6
+  log_prob_threshold: -1.0
+  compression_ratio_threshold: 2.4
   beam_size_final: 4
   beam_size_partial: 1
 
@@ -36,6 +41,9 @@ realtime:
   patch_interval_ms: 350
   freeze_on_focus_change: true
   silence_rms_threshold: 0.008
+  speech_ratio_threshold: 2.2
+  noise_floor_alpha: 0.03
+  speech_hangover_ms: 350
 
 llm:
   engine: ollama

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import requests
@@ -35,4 +36,29 @@ class OllamaLlm:
         except requests.RequestException:
             return text
         else:
-            return output or text
+            cleaned = _sanitize_llm_output(output)
+            return cleaned or text
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _sanitize_llm_output(output: str) -> str:
+    candidate = output.strip()
+    if not candidate:
+        return ""
+
+    lowered = candidate.lower()
+    if "system-reminder" in lowered or "operational mode" in lowered:
+        return ""
+
+    candidate = _TAG_RE.sub("", candidate)
+    lines = [line.strip() for line in candidate.splitlines()]
+    filtered = [
+        line
+        for line in lines
+        if line
+        and not line.lower().startswith("assistant:")
+        and not line.lower().startswith("system:")
+    ]
+    return " ".join(filtered).strip()

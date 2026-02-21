@@ -37,6 +37,11 @@ class SttConfig:
     language: str = "en"
     vad_filter: bool = False
     partial_interval_ms: int = 400
+    min_partial_audio_ms: int = 700
+    partial_window_s: float = 8.0
+    no_speech_threshold: float = 0.6
+    log_prob_threshold: float = -1.0
+    compression_ratio_threshold: float = 2.4
     beam_size_final: int = 4
     beam_size_partial: int = 1
 
@@ -53,6 +58,9 @@ class RealtimeConfig:
     patch_interval_ms: int = 350
     freeze_on_focus_change: bool = True
     silence_rms_threshold: float = 0.008
+    speech_ratio_threshold: float = 2.2
+    noise_floor_alpha: float = 0.03
+    speech_hangover_ms: int = 350
 
 
 @dataclass(slots=True)
@@ -128,6 +136,11 @@ class AppConfig:
                 language=stt_raw.get("language", "en"),
                 vad_filter=stt_raw.get("vad_filter", False),
                 partial_interval_ms=stt_raw.get("partial_interval_ms", 400),
+                min_partial_audio_ms=stt_raw.get("min_partial_audio_ms", 700),
+                partial_window_s=stt_raw.get("partial_window_s", 8.0),
+                no_speech_threshold=stt_raw.get("no_speech_threshold", 0.6),
+                log_prob_threshold=stt_raw.get("log_prob_threshold", -1.0),
+                compression_ratio_threshold=stt_raw.get("compression_ratio_threshold", 2.4),
                 beam_size_final=stt_raw.get("beam_size_final", 4),
                 beam_size_partial=stt_raw.get("beam_size_partial", 1),
             ),
@@ -142,6 +155,9 @@ class AppConfig:
                 patch_interval_ms=realtime_raw.get("patch_interval_ms", 350),
                 freeze_on_focus_change=realtime_raw.get("freeze_on_focus_change", True),
                 silence_rms_threshold=realtime_raw.get("silence_rms_threshold", 0.008),
+                speech_ratio_threshold=realtime_raw.get("speech_ratio_threshold", 2.2),
+                noise_floor_alpha=realtime_raw.get("noise_floor_alpha", 0.03),
+                speech_hangover_ms=realtime_raw.get("speech_hangover_ms", 350),
             ),
             llm=LlmConfig(
                 engine=llm_raw.get("engine", "ollama"),

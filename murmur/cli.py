@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from typing import Annotated
 
 import typer
@@ -9,10 +10,14 @@ from rich.table import Table
 
 from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.loader import load_config
-from murmur.core.factory import build_audio, build_llm
+from murmur.core.audio_file import iter_wav_chunks
+from murmur.core.factory import build_audio, build_llm, build_stt
 from murmur.core.orchestrator import Orchestrator
 from murmur.core.simulate import load_simulation_frames
+from murmur.core.speech_gate import SpeechGate
+from murmur.core.text_sanitize import sanitize_transcript_text
 from murmur.plugins.output.stdout_output import StdoutOutput
+from murmur.plugins.stt.faster_whisper_stream import FasterWhisperStream
 
 app = typer.Typer(help="Realtime-first voice keyboard")
 console = Console()
@@ -157,6 +162,176 @@ def simulate(
 
     console.print()
     console.print(table)
+
+
+@app.command("transcribe-file")
+def transcribe_file(
+    audio_file: Annotated[
+        str,
+        typer.Option("--audio-file", help="Path to WAV/MP3/M4A file", show_default=False),
+    ],
+    disable_llm: Annotated[
+        bool,
+        typer.Option("--disable-llm", help="Skip LLM rewrite"),
+    ] = False,
+    config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
+) -> None:
+    loaded = load_config(config)
+    stt = build_stt(loaded)
+    if not isinstance(stt, FasterWhisperStream):
+        console.print("[red]transcribe-file currently supports faster_whisper only[/red]")
+        raise typer.Exit(code=2)
+
+    llm = build_llm(loaded)
+    raw = stt.transcribe_file(audio_file)
+    raw = sanitize_transcript_text(raw)
+    if not raw:
+        console.print("[yellow]No speech detected in file[/yellow]")
+        raise typer.Exit(code=1)
+
+    cleaned = raw
+    if not disable_llm and loaded.llm.engine != "passthrough" and loaded.llm.mode != "off":
+        cleaned = llm.rewrite(raw, loaded.llm.prompt, loaded.llm.timeout_ms)
+
+    table = Table(title="Transcription Result")
+    table.add_column("Stage")
+    table.add_column("Text")
+    table.add_row("raw", raw)
+    table.add_row("cleaned", cleaned)
+    console.print(table)
+
+
+@app.command("replay-file")
+def replay_file(
+    audio_file: Annotated[
+        str,
+        typer.Option("--audio-file", help="Path to WAV file", show_default=False),
+    ],
+    realtime_sleep: Annotated[
+        bool,
+        typer.Option("--realtime-sleep/--no-realtime-sleep", help="Sleep between chunks"),
+    ] = False,
+    disable_llm: Annotated[
+        bool,
+        typer.Option("--disable-llm", help="Skip LLM rewrite"),
+    ] = False,
+    config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
+) -> None:
+    loaded = load_config(config)
+    console.print(
+        f"[cyan]replay-file[/cyan] loading STT model={loaded.stt.model} device={loaded.stt.device}"
+    )
+    stt = build_stt(loaded)
+    llm = build_llm(loaded)
+    output = StdoutOutput()
+    commit_engine = CommitEngine(loaded.realtime)
+
+    chunks = iter_wav_chunks(
+        file_path=audio_file,
+        target_sample_rate=loaded.input.audio.sample_rate,
+        chunk_ms=loaded.input.audio.chunk_ms,
+    )
+    if not chunks:
+        console.print("[yellow]No audio frames loaded from file[/yellow]")
+        raise typer.Exit(code=1)
+
+    approx_s = len(chunks) * (loaded.input.audio.chunk_ms / 1000.0)
+    console.print(
+        f"[cyan]replay-file[/cyan] frames={len(chunks)} "
+        f"chunk_ms={loaded.input.audio.chunk_ms} audio_seconds~={approx_s:.1f}"
+    )
+
+    console.print("[cyan]replay-file[/cyan] warming STT model (first run may take a while)")
+    stt.reset()
+    stt.warmup()
+    console.print("[cyan]replay-file[/cyan] warmup complete")
+
+    speech_gate = SpeechGate(
+        base_threshold=loaded.realtime.silence_rms_threshold,
+        ratio_threshold=loaded.realtime.speech_ratio_threshold,
+        noise_floor_alpha=loaded.realtime.noise_floor_alpha,
+        hangover_ms=loaded.realtime.speech_hangover_ms,
+    )
+
+    pending_partial: str | None = None
+    last_patch = time.monotonic()
+    had_activity = False
+    finalized = 0
+
+    for idx, chunk in enumerate(chunks, start=1):
+        loop_started = time.monotonic()
+        now = loop_started
+        now_ms = int(now * 1000)
+        rms = float(abs(chunk).mean())
+        speaking = speech_gate.update(rms=rms, now_ms=now_ms)
+
+        partial = stt.ingest(chunk)
+        if partial:
+            partial = sanitize_transcript_text(partial)
+        if partial:
+            pending_partial = partial
+            had_activity = True
+
+        patch_interval_s = loaded.realtime.patch_interval_ms / 1000.0
+        if pending_partial is not None and now - last_patch >= patch_interval_s:
+            patch = commit_engine.update_partial(pending_partial)
+            _apply_patch(output, patch)
+            pending_partial = None
+            last_patch = now
+
+        silence_ms = speech_gate.silence_ms(now_ms)
+        if had_activity and (not speaking) and silence_ms >= loaded.realtime.finalize_on_silence_ms:
+            if pending_partial is not None:
+                patch = commit_engine.update_partial(pending_partial)
+                _apply_patch(output, patch)
+                pending_partial = None
+
+            text = stt.finalize()
+            text = sanitize_transcript_text(text)
+            if text:
+                if (
+                    not disable_llm
+                    and loaded.llm.engine != "passthrough"
+                    and loaded.llm.mode != "off"
+                ):
+                    text = llm.rewrite(text, loaded.llm.prompt, loaded.llm.timeout_ms)
+                patch = commit_engine.flush_final(text)
+                _apply_patch(output, patch)
+                finalized += 1
+            stt.reset()
+            commit_engine.reset()
+            had_activity = False
+
+        if realtime_sleep:
+            chunk_s = loaded.input.audio.chunk_ms / 1000.0
+            elapsed = time.monotonic() - loop_started
+            remaining = chunk_s - elapsed
+            if remaining > 0:
+                time.sleep(remaining)
+
+        if idx % 80 == 0:
+            console.print(
+                f"[dim]replay[/dim] frames={idx}/{len(chunks)} rms={rms:.4f} "
+                f"noise_floor={speech_gate.noise_floor:.4f} speaking={speaking} silence_ms={silence_ms}"
+            )
+
+    if pending_partial is not None:
+        patch = commit_engine.update_partial(pending_partial)
+        _apply_patch(output, patch)
+
+    final_text = stt.finalize()
+    final_text = sanitize_transcript_text(final_text)
+    if final_text:
+        if not disable_llm and loaded.llm.engine != "passthrough" and loaded.llm.mode != "off":
+            final_text = llm.rewrite(final_text, loaded.llm.prompt, loaded.llm.timeout_ms)
+        patch = commit_engine.flush_final(final_text)
+        _apply_patch(output, patch)
+        finalized += 1
+
+    console.print()
+    console.print(
+        f"[green]replay complete[/green] frames={len(chunks)} finalized_segments={finalized}"
+    )
 
 
 def main() -> None:

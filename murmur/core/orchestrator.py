@@ -4,11 +4,12 @@ import time
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-import numpy as np
 from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.schema import AppConfig
 from murmur.core.factory import build_audio, build_input, build_llm, build_output, build_stt
 from murmur.core.metrics import SessionMetrics
+from murmur.core.speech_gate import SpeechGate
+from murmur.core.text_sanitize import sanitize_transcript_text
 from murmur.plugins.audio.base import AudioPlugin
 from murmur.plugins.input.base import InputPlugin
 from murmur.plugins.llm.base import LlmPlugin
@@ -57,14 +58,20 @@ class Orchestrator:
             self._start_session()
 
         chunk_count = 0
-        last_speech_at = time.monotonic()
         had_transcript_activity = False
         pending_partial: str | None = None
         last_patch_at = time.monotonic()
+        speech_gate = SpeechGate(
+            base_threshold=self._config.realtime.silence_rms_threshold,
+            ratio_threshold=self._config.realtime.speech_ratio_threshold,
+            noise_floor_alpha=self._config.realtime.noise_floor_alpha,
+            hangover_ms=self._config.realtime.speech_hangover_ms,
+        )
         last_report = time.monotonic()
         try:
             while True:
                 now = time.monotonic()
+                now_ms = int(now * 1000)
                 paused = self._components.input.is_paused()
 
                 if paused and not was_paused:
@@ -74,10 +81,15 @@ class Orchestrator:
                     had_transcript_activity = False
                 if (not paused) and was_paused:
                     self._start_session()
-                    last_speech_at = now
                     had_transcript_activity = False
                     pending_partial = None
                     last_patch_at = now
+                    speech_gate = SpeechGate(
+                        base_threshold=self._config.realtime.silence_rms_threshold,
+                        ratio_threshold=self._config.realtime.speech_ratio_threshold,
+                        noise_floor_alpha=self._config.realtime.noise_floor_alpha,
+                        hangover_ms=self._config.realtime.speech_hangover_ms,
+                    )
                 was_paused = paused
 
                 if paused:
@@ -88,9 +100,11 @@ class Orchestrator:
                     continue
 
                 chunk_count += 1
-                if self._is_spoken_chunk(chunk):
-                    last_speech_at = now
+                rms = float(abs(chunk).mean())
+                is_speaking = speech_gate.update(rms=rms, now_ms=now_ms)
                 partial = self._components.stt.ingest(chunk)
+                if partial:
+                    partial = sanitize_transcript_text(partial)
                 if partial:
                     self._components.metrics.mark_first_token()
                     pending_partial = partial
@@ -103,9 +117,10 @@ class Orchestrator:
                     pending_partial = None
                     last_patch_at = now
 
-                silence_ms = int((now - last_speech_at) * 1000)
+                silence_ms = speech_gate.silence_ms(now_ms)
                 if (
                     had_transcript_activity
+                    and not is_speaking
                     and silence_ms >= self._config.realtime.finalize_on_silence_ms
                 ):
                     self._flush_pending_partial(pending_partial)
@@ -113,15 +128,20 @@ class Orchestrator:
                     self._finalize_session()
                     self._start_session()
                     had_transcript_activity = False
-                    last_speech_at = now
                     last_patch_at = now
+                    speech_gate = SpeechGate(
+                        base_threshold=self._config.realtime.silence_rms_threshold,
+                        ratio_threshold=self._config.realtime.speech_ratio_threshold,
+                        noise_floor_alpha=self._config.realtime.noise_floor_alpha,
+                        hangover_ms=self._config.realtime.speech_hangover_ms,
+                    )
 
                 if now - last_report >= 1.0:
                     latency = self._components.metrics.first_token_latency_ms()
                     console.print(
                         f"[dim]capturing[/dim] chunks={chunk_count} "
-                        f"avg_abs={float(abs(chunk).mean()):.4f} "
-                        f"first_token_ms={latency} silence_ms={silence_ms}"
+                        f"avg_abs={rms:.4f} noise_floor={speech_gate.noise_floor:.4f} "
+                        f"speaking={is_speaking} first_token_ms={latency} silence_ms={silence_ms}"
                     )
                     last_report = now
         except KeyboardInterrupt:
@@ -142,7 +162,7 @@ class Orchestrator:
         console.print(f"[cyan]session {session_id} started[/cyan]")
 
     def _finalize_session(self) -> None:
-        final_text = self._components.stt.finalize()
+        final_text = sanitize_transcript_text(self._components.stt.finalize())
         if not final_text:
             self._components.stt.reset()
             self._components.commit_engine.reset()
@@ -180,10 +200,6 @@ class Orchestrator:
             self._config.llm.prompt,
             self._config.llm.timeout_ms,
         )
-
-    def _is_spoken_chunk(self, chunk: np.ndarray) -> bool:
-        rms = float(abs(chunk).mean())
-        return rms >= self._config.realtime.silence_rms_threshold
 
     def _flush_pending_partial(self, pending_partial: str | None) -> None:
         if pending_partial is None:
