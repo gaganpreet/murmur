@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import shutil
+
 from murmur.config.schema import AppConfig
 from murmur.plugins.audio.base import AudioPlugin
 from murmur.plugins.audio.sounddevice_audio import SounddeviceAudio
 from murmur.plugins.input.base import InputPlugin
 from murmur.plugins.input.evdev_input import EvdevInput
+from murmur.plugins.llm.base import LlmPlugin
+from murmur.plugins.llm.ollama_llm import OllamaLlm
+from murmur.plugins.llm.passthrough import PassthroughLlm
+from murmur.plugins.output.base import OutputPlugin
+from murmur.plugins.output.stdout_output import StdoutOutput
+from murmur.plugins.output.wtype_output import WtypeOutput
+from murmur.plugins.stt.base import SttPlugin
+from murmur.plugins.stt.faster_whisper_stream import FasterWhisperStream
 
 
 def build_input(config: AppConfig) -> InputPlugin:
@@ -17,3 +27,27 @@ def build_audio(config: AppConfig) -> AudioPlugin:
     if config.input.audio.backend == "sounddevice":
         return SounddeviceAudio(config.input.audio)
     raise ValueError(f"Unsupported audio backend: {config.input.audio.backend}")
+
+
+def build_stt(config: AppConfig) -> SttPlugin:
+    if config.stt.engine == "faster_whisper":
+        return FasterWhisperStream(config.stt)
+    raise ValueError(f"Unsupported STT engine: {config.stt.engine}")
+
+
+def build_output(config: AppConfig) -> OutputPlugin:
+    if config.output.engine == "wtype" and shutil.which("wtype") is not None:
+        return WtypeOutput()
+    if config.output.engine == "wtype":
+        return StdoutOutput()
+    if config.output.engine == "stdout":
+        return StdoutOutput()
+    raise ValueError(f"Unsupported output engine: {config.output.engine}")
+
+
+def build_llm(config: AppConfig) -> LlmPlugin:
+    if config.llm.engine == "passthrough":
+        return PassthroughLlm()
+    if config.llm.engine == "ollama":
+        return OllamaLlm(model=config.llm.model)
+    raise ValueError(f"Unsupported LLM engine: {config.llm.engine}")

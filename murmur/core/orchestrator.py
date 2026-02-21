@@ -1,62 +1,139 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import uuid4
 
+from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.schema import AppConfig
-from murmur.core.factory import build_audio, build_input
-from murmur.plugins.llm.passthrough import PassthroughLlm
-from murmur.plugins.output.stdout_output import StdoutOutput
+from murmur.core.factory import build_audio, build_input, build_llm, build_output, build_stt
+from murmur.core.metrics import SessionMetrics
+from murmur.plugins.audio.base import AudioPlugin
+from murmur.plugins.input.base import InputPlugin
+from murmur.plugins.llm.base import LlmPlugin
+from murmur.plugins.output.base import OutputPlugin
+from murmur.plugins.stt.base import SttPlugin
+from rich.console import Console
+
+console = Console()
 
 
 @dataclass(slots=True)
 class RuntimeComponents:
-    llm: PassthroughLlm
-    output: StdoutOutput
+    input: InputPlugin
+    audio: AudioPlugin
+    stt: SttPlugin
+    llm: LlmPlugin
+    output: OutputPlugin
+    commit_engine: CommitEngine
+    metrics: SessionMetrics = field(default_factory=lambda: SessionMetrics(session_id="startup"))
 
 
 class Orchestrator:
     def __init__(self, config: AppConfig) -> None:
         self._config = config
-        self._input = build_input(config)
-        self._audio = build_audio(config)
+        self._session_live = False
         self._components = RuntimeComponents(
-            llm=PassthroughLlm(),
-            output=StdoutOutput(),
+            input=build_input(config),
+            audio=build_audio(config),
+            stt=build_stt(config),
+            llm=build_llm(config),
+            output=build_output(config),
+            commit_engine=CommitEngine(config.realtime),
         )
 
     def run(self) -> None:
         mode = self._config.mode
-        print(f"murmur started in mode={mode}")
-        print("press hotkey to unpause capture; Ctrl+C to stop")
+        console.print(f"[green]murmur started[/green] mode={mode}")
+        console.print("toggle hotkey to start/stop capture, Ctrl+C to stop")
 
-        self._input.start()
-        self._audio.start()
-        started_at = time.monotonic()
+        self._components.input.start()
+        self._components.audio.start()
+        self._components.stt.warmup()
+
+        was_paused = self._components.input.is_paused()
+        if not was_paused:
+            self._start_session()
+
         chunk_count = 0
-        active_seconds = 0
         last_report = time.monotonic()
         try:
             while True:
                 now = time.monotonic()
-                paused = self._input.is_paused()
-                chunk = self._audio.read_chunk(timeout_s=0.2)
-                if chunk is None:
-                    continue
+                paused = self._components.input.is_paused()
+
+                if paused and not was_paused:
+                    self._finalize_session()
+                if (not paused) and was_paused:
+                    self._start_session()
+                was_paused = paused
+
                 if paused:
                     continue
 
+                chunk = self._components.audio.read_chunk(timeout_s=0.2)
+                if chunk is None:
+                    continue
+
                 chunk_count += 1
-                active_seconds = int(now - started_at)
+                partial = self._components.stt.ingest(chunk)
+                if partial:
+                    self._components.metrics.mark_first_token()
+                    patch = self._components.commit_engine.update_partial(partial)
+                    self._apply_patch(patch)
 
                 if now - last_report >= 1.0:
-                    print(
-                        f"capturing: chunks={chunk_count} elapsed={active_seconds}s "
-                        f"avg_abs={float(abs(chunk).mean()):.4f}"
+                    latency = self._components.metrics.first_token_latency_ms()
+                    console.print(
+                        f"[dim]capturing[/dim] chunks={chunk_count} "
+                        f"avg_abs={float(abs(chunk).mean()):.4f} "
+                        f"first_token_ms={latency}"
                     )
                     last_report = now
         except KeyboardInterrupt:
-            print("stopping murmur")
+            console.print("[yellow]stopping murmur[/yellow]")
         finally:
-            self._audio.stop()
-            self._input.stop()
+            if self._session_live:
+                self._finalize_session()
+            self._components.audio.stop()
+            self._components.input.stop()
+
+    def _start_session(self) -> None:
+        session_id = str(uuid4())[:8]
+        self._components.metrics = SessionMetrics(session_id=session_id)
+        self._components.stt.reset()
+        self._components.commit_engine.reset()
+        self._session_live = True
+        console.print(f"[cyan]session {session_id} started[/cyan]")
+
+    def _finalize_session(self) -> None:
+        final_text = self._components.stt.finalize()
+        if not final_text:
+            self._components.stt.reset()
+            self._components.commit_engine.reset()
+            self._session_live = False
+            return
+
+        cleaned = self._components.llm.rewrite(
+            final_text,
+            self._config.llm.prompt,
+            self._config.llm.timeout_ms,
+        )
+        patch = self._components.commit_engine.flush_final(cleaned)
+        self._apply_patch(patch)
+        self._components.metrics.mark_finalized()
+        self._components.metrics.mark_emitted()
+
+        total_ms = self._components.metrics.end_to_end_ms()
+        session_id = self._components.metrics.session_id
+        console.print(f"[green]session {session_id} finalized[/green] total_ms={total_ms}")
+
+        self._components.stt.reset()
+        self._components.commit_engine.reset()
+        self._session_live = False
+
+    def _apply_patch(self, patch: CommitPatch) -> None:
+        if patch.backspaces > 0:
+            self._components.output.backspace(patch.backspaces)
+        if patch.text:
+            self._components.output.emit(patch.text)
