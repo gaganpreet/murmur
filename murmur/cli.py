@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import shutil
 import time
+from pathlib import Path
 from typing import Annotated
 
 import typer
+import yaml
 from rich.console import Console
 from rich.table import Table
 
@@ -95,6 +97,64 @@ def devices(
     for row in rows:
         table.add_row(row)
     console.print(table)
+
+
+@app.command("setup")
+def setup(
+    output: Annotated[
+        str,
+        typer.Option(
+            "--output",
+            help="Path to write generated config",
+        ),
+    ] = str(Path.home() / ".config/murmur/config.yaml"),
+    audio_device: Annotated[
+        str,
+        typer.Option("--audio-device", help="Audio device id/name (default = system default)"),
+    ] = "default",
+    hotkey: Annotated[
+        str,
+        typer.Option("--hotkey", help="Linux key code for hotkey"),
+    ] = "KEY_SCROLLLOCK",
+) -> None:
+    config_path = Path(output)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    backend_order = resolve_output_backend_order(load_config(None))
+    primary_output = "auto"
+    if backend_order and backend_order[0] == "stdout":
+        primary_output = "stdout"
+
+    generated = {
+        "profile": "balanced",
+        "input": {
+            "hotkey": {
+                "enabled": True,
+                "key": hotkey,
+                "behavior": "press_to_pause",
+            },
+            "audio": {
+                "device": audio_device,
+            },
+        },
+        "output": {
+            "engine": primary_output,
+            "fallback_clipboard": True,
+        },
+        "notifications": {
+            "enabled": True,
+            "on_ready": True,
+            "on_error": True,
+            "on_start": False,
+            "on_stop": False,
+            "show_text_preview": False,
+        },
+    }
+
+    config_path.write_text(yaml.safe_dump(generated, sort_keys=False), encoding="utf-8")
+
+    console.print(f"[green]setup complete[/green] wrote config: {config_path}")
+    console.print(f"profile: balanced | output order: {', '.join(backend_order)}")
 
 
 @app.command("output-backends")
@@ -342,7 +402,8 @@ def replay_file(
         if partial:
             partial = sanitize_transcript_text(partial)
             partial = text_guard.filter(partial)
-        if partial:
+        can_accept_partial = speaking or had_activity
+        if partial and can_accept_partial:
             pending_partial = partial
             had_activity = True
 
@@ -354,7 +415,7 @@ def replay_file(
         if refined:
             refined = sanitize_transcript_text(refined)
             refined = text_guard.filter(refined)
-        if refined:
+        if refined and can_accept_partial:
             pending_partial = refined
             had_activity = True
 

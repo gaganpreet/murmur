@@ -8,6 +8,7 @@ from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.schema import AppConfig
 from murmur.core.factory import build_audio, build_input, build_llm, build_output, build_stt
 from murmur.core.metrics import SessionMetrics
+from murmur.core.notify import Notifier
 from murmur.core.speech_gate import SpeechGate
 from murmur.core.text_guard import TextGuard
 from murmur.core.text_sanitize import filter_control_text, sanitize_transcript_text
@@ -37,6 +38,7 @@ class Orchestrator:
     def __init__(self, config: AppConfig) -> None:
         self._config = config
         self._session_live = False
+        self._notifier = Notifier(config.notifications)
         self._components = RuntimeComponents(
             input=build_input(config),
             audio=build_audio(config),
@@ -86,6 +88,7 @@ class Orchestrator:
                     self._flush_pending_partial(pending_partial)
                     pending_partial = None
                     self._finalize_session()
+                    self._notifier.recording_stopped()
                     if audio_started:
                         self._components.audio.stop()
                         audio_started = False
@@ -95,6 +98,7 @@ class Orchestrator:
                         self._components.audio.start()
                         audio_started = True
                     self._start_session()
+                    self._notifier.recording_started()
                     had_transcript_activity = False
                     pending_partial = None
                     last_patch_at = now
@@ -122,7 +126,8 @@ class Orchestrator:
                 if partial:
                     partial = sanitize_transcript_text(partial)
                     partial = text_guard.filter(partial)
-                if partial:
+                can_accept_partial = is_speaking or had_transcript_activity
+                if partial and can_accept_partial:
                     self._components.metrics.mark_first_token()
                     pending_partial = partial
                     had_transcript_activity = True
@@ -135,7 +140,7 @@ class Orchestrator:
                 if refined:
                     refined = sanitize_transcript_text(refined)
                     refined = text_guard.filter(refined)
-                if refined:
+                if refined and can_accept_partial:
                     pending_partial = refined
                     had_transcript_activity = True
 
@@ -181,11 +186,15 @@ class Orchestrator:
                     last_report = now
         except KeyboardInterrupt:
             console.print("[yellow]stopping murmur[/yellow]")
+        except Exception as exc:
+            self._notifier.error(str(exc))
+            raise
         finally:
             if self._session_live:
                 pending_partial = self._drain_audio_tail(pending_partial, text_guard)
                 self._flush_pending_partial(pending_partial)
                 self._finalize_session()
+                self._notifier.recording_stopped()
             if audio_started:
                 self._components.audio.stop()
             self._components.input.stop()
@@ -209,6 +218,7 @@ class Orchestrator:
         cleaned = self._maybe_rewrite(final_text)
         patch = self._components.commit_engine.flush_final(cleaned)
         self._apply_patch(patch)
+        self._notifier.transcription_ready(cleaned)
         self._components.metrics.mark_finalized()
         self._components.metrics.mark_emitted()
 

@@ -67,6 +67,15 @@ def _profile_defaults(profile: str) -> dict[str, Any]:
             "typing_burst_chars": 24,
             "typing_burst_delay_ms": 8,
         },
+        "notifications": {
+            "enabled": True,
+            "on_start": False,
+            "on_stop": False,
+            "on_ready": True,
+            "on_error": True,
+            "show_text_preview": False,
+            "preview_chars": 80,
+        },
         "runtime": {"metrics": True, "log_level": "info"},
     }
 
@@ -236,6 +245,17 @@ class RuntimeConfig:
 
 
 @dataclass(slots=True)
+class NotificationsConfig:
+    enabled: bool = True
+    on_start: bool = False
+    on_stop: bool = False
+    on_ready: bool = True
+    on_error: bool = True
+    show_text_preview: bool = False
+    preview_chars: int = 80
+
+
+@dataclass(slots=True)
 class AppConfig:
     profile: str = "balanced"
     mode: str = "realtime_assist"
@@ -245,6 +265,7 @@ class AppConfig:
     llm: LlmConfig = field(default_factory=LlmConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AppConfig:
@@ -262,6 +283,7 @@ class AppConfig:
         llm_raw = merged.get("llm", {})
         output_raw = merged.get("output", {})
         runtime_raw = merged.get("runtime", {})
+        notifications_raw = merged.get("notifications", {})
 
         return cls(
             profile=profile,
@@ -334,5 +356,14 @@ class AppConfig:
             runtime=RuntimeConfig(
                 metrics=runtime_raw.get("metrics", True),
                 log_level=runtime_raw.get("log_level", "info"),
+            ),
+            notifications=NotificationsConfig(
+                enabled=notifications_raw.get("enabled", True),
+                on_start=notifications_raw.get("on_start", False),
+                on_stop=notifications_raw.get("on_stop", False),
+                on_ready=notifications_raw.get("on_ready", True),
+                on_error=notifications_raw.get("on_error", True),
+                show_text_preview=notifications_raw.get("show_text_preview", False),
+                preview_chars=notifications_raw.get("preview_chars", 80),
             ),
         )
