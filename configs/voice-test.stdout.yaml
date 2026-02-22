@@ -17,6 +17,8 @@ input:
 stt:
   engine: faster_whisper
   model: tiny.en
+  partial_model: tiny.en
+  final_model: small.en
   device: auto
   compute_type: int8
   language: en
@@ -44,6 +46,9 @@ realtime:
   speech_ratio_threshold: 2.8
   noise_floor_alpha: 0.04
   speech_hangover_ms: 420
+  accuracy_refresh_ms: 1800
+  accuracy_min_audio_ms: 2200
+  stop_drain_ms: 350
 
 llm:
   engine: passthrough

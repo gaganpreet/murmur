@@ -9,7 +9,8 @@ from murmur.config.schema import AppConfig
 from murmur.core.factory import build_audio, build_input, build_llm, build_output, build_stt
 from murmur.core.metrics import SessionMetrics
 from murmur.core.speech_gate import SpeechGate
-from murmur.core.text_sanitize import sanitize_transcript_text
+from murmur.core.text_guard import TextGuard
+from murmur.core.text_sanitize import filter_control_text, sanitize_transcript_text
 from murmur.plugins.audio.base import AudioPlugin
 from murmur.plugins.input.base import InputPlugin
 from murmur.plugins.llm.base import LlmPlugin
@@ -50,17 +51,21 @@ class Orchestrator:
         console.print("toggle hotkey to start/stop capture, Ctrl+C to stop")
 
         self._components.input.start()
-        self._components.audio.start()
         self._components.stt.warmup()
 
         was_paused = self._components.input.is_paused()
+        audio_started = False
         if not was_paused:
+            self._components.audio.start()
+            audio_started = True
             self._start_session()
 
         chunk_count = 0
         had_transcript_activity = False
         pending_partial: str | None = None
         last_patch_at = time.monotonic()
+        emitted_patch_in_session = False
+        text_guard = TextGuard()
         speech_gate = SpeechGate(
             base_threshold=self._config.realtime.silence_rms_threshold,
             ratio_threshold=self._config.realtime.speech_ratio_threshold,
@@ -75,15 +80,24 @@ class Orchestrator:
                 paused = self._components.input.is_paused()
 
                 if paused and not was_paused:
+                    pending_partial = self._drain_audio_tail(pending_partial, text_guard)
                     self._flush_pending_partial(pending_partial)
                     pending_partial = None
                     self._finalize_session()
+                    if audio_started:
+                        self._components.audio.stop()
+                        audio_started = False
                     had_transcript_activity = False
                 if (not paused) and was_paused:
+                    if not audio_started:
+                        self._components.audio.start()
+                        audio_started = True
                     self._start_session()
                     had_transcript_activity = False
                     pending_partial = None
                     last_patch_at = now
+                    emitted_patch_in_session = False
+                    text_guard = TextGuard()
                     speech_gate = SpeechGate(
                         base_threshold=self._config.realtime.silence_rms_threshold,
                         ratio_threshold=self._config.realtime.speech_ratio_threshold,
@@ -105,17 +119,34 @@ class Orchestrator:
                 partial = self._components.stt.ingest(chunk)
                 if partial:
                     partial = sanitize_transcript_text(partial)
+                    partial = text_guard.filter(partial)
                 if partial:
                     self._components.metrics.mark_first_token()
                     pending_partial = partial
                     had_transcript_activity = True
 
+                refined = self._components.stt.refine(
+                    now_monotonic=now,
+                    interval_ms=self._config.realtime.accuracy_refresh_ms,
+                    min_audio_ms=self._config.realtime.accuracy_min_audio_ms,
+                )
+                if refined:
+                    refined = sanitize_transcript_text(refined)
+                    refined = text_guard.filter(refined)
+                if refined:
+                    pending_partial = refined
+                    had_transcript_activity = True
+
                 patch_interval_s = self._config.realtime.patch_interval_ms / 1000.0
-                if pending_partial is not None and now - last_patch_at >= patch_interval_s:
+                force_first_patch = pending_partial is not None and not emitted_patch_in_session
+                if pending_partial is not None and (
+                    force_first_patch or now - last_patch_at >= patch_interval_s
+                ):
                     patch = self._components.commit_engine.update_partial(pending_partial)
                     self._apply_patch(patch)
                     pending_partial = None
                     last_patch_at = now
+                    emitted_patch_in_session = True
 
                 silence_ms = speech_gate.silence_ms(now_ms)
                 if (
@@ -129,6 +160,8 @@ class Orchestrator:
                     self._start_session()
                     had_transcript_activity = False
                     last_patch_at = now
+                    emitted_patch_in_session = False
+                    text_guard = TextGuard()
                     speech_gate = SpeechGate(
                         base_threshold=self._config.realtime.silence_rms_threshold,
                         ratio_threshold=self._config.realtime.speech_ratio_threshold,
@@ -148,9 +181,11 @@ class Orchestrator:
             console.print("[yellow]stopping murmur[/yellow]")
         finally:
             if self._session_live:
+                pending_partial = self._drain_audio_tail(pending_partial, text_guard)
                 self._flush_pending_partial(pending_partial)
                 self._finalize_session()
-            self._components.audio.stop()
+            if audio_started:
+                self._components.audio.stop()
             self._components.input.stop()
 
     def _start_session(self) -> None:
@@ -184,10 +219,11 @@ class Orchestrator:
         self._session_live = False
 
     def _apply_patch(self, patch: CommitPatch) -> None:
+        safe_text = filter_control_text(patch.text)
         if patch.backspaces > 0:
             self._components.output.backspace(patch.backspaces)
-        if patch.text:
-            self._components.output.emit(patch.text)
+        if safe_text:
+            self._components.output.emit(safe_text)
 
     def _maybe_rewrite(self, text: str) -> str:
         mode = self._config.llm.mode
@@ -206,3 +242,23 @@ class Orchestrator:
             return
         patch = self._components.commit_engine.update_partial(pending_partial)
         self._apply_patch(patch)
+
+    def _drain_audio_tail(self, pending_partial: str | None, text_guard: TextGuard) -> str | None:
+        drain_ms = self._config.realtime.stop_drain_ms
+        if drain_ms <= 0:
+            return pending_partial
+
+        deadline = time.monotonic() + (drain_ms / 1000.0)
+        while time.monotonic() < deadline:
+            chunk = self._components.audio.read_chunk(timeout_s=0.03)
+            if chunk is None:
+                continue
+            partial = self._components.stt.ingest(chunk)
+            if not partial:
+                continue
+            partial = sanitize_transcript_text(partial)
+            partial = text_guard.filter(partial)
+            if partial:
+                pending_partial = partial
+
+        return pending_partial

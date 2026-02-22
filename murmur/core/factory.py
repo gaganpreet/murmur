@@ -12,9 +12,11 @@ from murmur.plugins.llm.ollama_llm import OllamaLlm
 from murmur.plugins.llm.passthrough import PassthroughLlm
 from murmur.plugins.output.base import OutputPlugin
 from murmur.plugins.output.clipboard_output import ClipboardOutput
-from murmur.plugins.output.resilient_output import ResilientOutput
+from murmur.plugins.output.dotool_output import DotoolOutput
+from murmur.plugins.output.multi_fallback_output import MultiFallbackOutput
 from murmur.plugins.output.stdout_output import StdoutOutput
 from murmur.plugins.output.wtype_output import WtypeOutput
+from murmur.plugins.output.ydotool_output import YdotoolOutput
 from murmur.plugins.stt.base import SttPlugin
 from murmur.plugins.stt.faster_whisper_stream import FasterWhisperStream
 
@@ -38,18 +40,46 @@ def build_stt(config: AppConfig) -> SttPlugin:
 
 
 def build_output(config: AppConfig) -> OutputPlugin:
-    if config.output.engine == "wtype":
-        primary: OutputPlugin = (
-            WtypeOutput() if shutil.which("wtype") is not None else StdoutOutput()
-        )
+    if config.output.engine in {"wtype", "auto"}:
+        backends: list[tuple[str, OutputPlugin]] = []
+        if shutil.which("wtype") is not None:
+            backends.append(("wtype", WtypeOutput()))
+        if shutil.which("dotool") is not None:
+            backends.append(("dotool", DotoolOutput()))
+        if shutil.which("ydotool") is not None:
+            backends.append(("ydotool", YdotoolOutput()))
 
         if config.output.fallback_clipboard and shutil.which("wl-copy") is not None:
-            return ResilientOutput(primary=primary, fallback=ClipboardOutput())
-        return primary
+            backends.append(("wl-copy", ClipboardOutput()))
+
+        if not backends:
+            return StdoutOutput()
+        if len(backends) == 1:
+            return backends[0][1]
+        return MultiFallbackOutput(outputs=backends)
 
     if config.output.engine == "stdout":
         return StdoutOutput()
     raise ValueError(f"Unsupported output engine: {config.output.engine}")
+
+
+def resolve_output_backend_order(config: AppConfig) -> list[str]:
+    if config.output.engine == "stdout":
+        return ["stdout"]
+
+    if config.output.engine in {"wtype", "auto"}:
+        order: list[str] = []
+        if shutil.which("wtype") is not None:
+            order.append("wtype")
+        if shutil.which("dotool") is not None:
+            order.append("dotool")
+        if shutil.which("ydotool") is not None:
+            order.append("ydotool")
+        if config.output.fallback_clipboard and shutil.which("wl-copy") is not None:
+            order.append("wl-copy")
+        return order or ["stdout"]
+
+    return [f"unsupported:{config.output.engine}"]
 
 
 def build_llm(config: AppConfig) -> LlmPlugin:

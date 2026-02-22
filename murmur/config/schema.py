@@ -32,6 +32,8 @@ class InputConfig:
 class SttConfig:
     engine: str = "faster_whisper"
     model: str = "small.en"
+    partial_model: str | None = None
+    final_model: str | None = None
     device: str = "cuda"
     compute_type: str = "float16"
     language: str = "en"
@@ -61,6 +63,9 @@ class RealtimeConfig:
     speech_ratio_threshold: float = 2.2
     noise_floor_alpha: float = 0.03
     speech_hangover_ms: int = 350
+    accuracy_refresh_ms: int = 0
+    accuracy_min_audio_ms: int = 2500
+    stop_drain_ms: int = 320
 
 
 @dataclass(slots=True)
@@ -77,7 +82,7 @@ class LlmConfig:
 
 @dataclass(slots=True)
 class OutputConfig:
-    engine: str = "wtype"
+    engine: str = "auto"
     fallback_clipboard: bool = True
     typing_burst_chars: int = 24
     typing_burst_delay_ms: int = 8
@@ -131,6 +136,8 @@ class AppConfig:
             stt=SttConfig(
                 engine=stt_raw.get("engine", "faster_whisper"),
                 model=stt_raw.get("model", "small.en"),
+                partial_model=stt_raw.get("partial_model"),
+                final_model=stt_raw.get("final_model"),
                 device=stt_raw.get("device", "cuda"),
                 compute_type=stt_raw.get("compute_type", "float16"),
                 language=stt_raw.get("language", "en"),
@@ -158,6 +165,9 @@ class AppConfig:
                 speech_ratio_threshold=realtime_raw.get("speech_ratio_threshold", 2.2),
                 noise_floor_alpha=realtime_raw.get("noise_floor_alpha", 0.03),
                 speech_hangover_ms=realtime_raw.get("speech_hangover_ms", 350),
+                accuracy_refresh_ms=realtime_raw.get("accuracy_refresh_ms", 0),
+                accuracy_min_audio_ms=realtime_raw.get("accuracy_min_audio_ms", 2500),
+                stop_drain_ms=realtime_raw.get("stop_drain_ms", 320),
             ),
             llm=LlmConfig(
                 engine=llm_raw.get("engine", "ollama"),
@@ -167,7 +177,7 @@ class AppConfig:
                 prompt=llm_raw.get("prompt", LlmConfig().prompt),
             ),
             output=OutputConfig(
-                engine=output_raw.get("engine", "wtype"),
+                engine=output_raw.get("engine", "auto"),
                 fallback_clipboard=output_raw.get("fallback_clipboard", True),
                 typing_burst_chars=output_raw.get("typing_burst_chars", 24),
                 typing_burst_delay_ms=output_raw.get("typing_burst_delay_ms", 8),

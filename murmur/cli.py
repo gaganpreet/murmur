@@ -11,11 +11,20 @@ from rich.table import Table
 from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.loader import load_config
 from murmur.core.audio_file import iter_wav_chunks
-from murmur.core.factory import build_audio, build_llm, build_stt
+from murmur.core.factory import (
+    build_audio,
+    build_llm,
+    build_output,
+    build_stt,
+    resolve_output_backend_order,
+)
 from murmur.core.orchestrator import Orchestrator
 from murmur.core.simulate import load_simulation_frames
 from murmur.core.speech_gate import SpeechGate
-from murmur.core.text_sanitize import sanitize_transcript_text
+from murmur.core.text_guard import TextGuard
+from murmur.core.text_sanitize import filter_control_text, sanitize_transcript_text
+from murmur.plugins.output.base import OutputPlugin
+from murmur.plugins.output.multi_fallback_output import MultiFallbackOutput
 from murmur.plugins.output.stdout_output import StdoutOutput
 from murmur.plugins.stt.faster_whisper_stream import FasterWhisperStream
 
@@ -26,6 +35,9 @@ console = Console()
 def _run_doctor() -> int:
     checks = {
         "wtype": shutil.which("wtype") is not None,
+        "dotool": shutil.which("dotool") is not None,
+        "ydotool": shutil.which("ydotool") is not None,
+        "wl-copy": shutil.which("wl-copy") is not None,
         "ollama": shutil.which("ollama") is not None,
     }
 
@@ -39,7 +51,9 @@ def _run_doctor() -> int:
         table.add_row(name, f"[{color}]{status}[/{color}]")
 
     console.print(table)
-    return 0 if all(checks.values()) else 1
+    output_ok = checks["wtype"] or checks["dotool"] or checks["ydotool"] or checks["wl-copy"]
+    core_ok = checks["ollama"]
+    return 0 if output_ok and core_ok else 1
 
 
 @app.command("run")
@@ -76,11 +90,51 @@ def devices(
     console.print(table)
 
 
-def _apply_patch(output: StdoutOutput, patch: CommitPatch) -> None:
+@app.command("output-backends")
+def output_backends(
+    config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
+) -> None:
+    loaded = load_config(config)
+    order = resolve_output_backend_order(loaded)
+
+    table = Table(title="Output Backend Order")
+    table.add_column("Priority")
+    table.add_column("Backend")
+    for idx, backend in enumerate(order, start=1):
+        table.add_row(str(idx), backend)
+    console.print(table)
+
+
+@app.command("output-probe")
+def output_probe(
+    text: Annotated[
+        str,
+        typer.Option("--text", help="Probe text to emit into active app/clipboard"),
+    ] = "murmur output probe",
+    config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
+) -> None:
+    loaded = load_config(config)
+    order = resolve_output_backend_order(loaded)
+    console.print(f"resolved order: {', '.join(order)}")
+
+    output = build_output(loaded)
+    output.emit(text)
+
+    if isinstance(output, MultiFallbackOutput):
+        active = output.active_backend_name or "unknown"
+        console.print(f"active backend: {active}")
+        if output.last_error:
+            console.print(f"last fallback error: {output.last_error}")
+    else:
+        console.print(f"active backend: {output.__class__.__name__}")
+
+
+def _apply_patch(output: OutputPlugin, patch: CommitPatch) -> None:
+    safe_text = filter_control_text(patch.text)
     if patch.backspaces > 0:
         output.backspace(patch.backspaces)
-    if patch.text:
-        output.emit(patch.text)
+    if safe_text:
+        output.emit(safe_text)
 
 
 @app.command("simulate")
@@ -177,6 +231,12 @@ def transcribe_file(
     config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
 ) -> None:
     loaded = load_config(config)
+    partial_model = loaded.stt.partial_model or loaded.stt.model
+    final_model = loaded.stt.final_model or loaded.stt.model
+    console.print(
+        f"[cyan]transcribe-file[/cyan] partial_model={partial_model} "
+        f"final_model={final_model} device={loaded.stt.device}"
+    )
     stt = build_stt(loaded)
     if not isinstance(stt, FasterWhisperStream):
         console.print("[red]transcribe-file currently supports faster_whisper only[/red]")
@@ -218,12 +278,15 @@ def replay_file(
     config: Annotated[str | None, typer.Option(help="Path to YAML config")] = None,
 ) -> None:
     loaded = load_config(config)
+    partial_model = loaded.stt.partial_model or loaded.stt.model
+    final_model = loaded.stt.final_model or loaded.stt.model
     console.print(
-        f"[cyan]replay-file[/cyan] loading STT model={loaded.stt.model} device={loaded.stt.device}"
+        f"[cyan]replay-file[/cyan] loading STT partial_model={partial_model} "
+        f"final_model={final_model} device={loaded.stt.device}"
     )
     stt = build_stt(loaded)
     llm = build_llm(loaded)
-    output = StdoutOutput()
+    output = build_output(loaded)
     commit_engine = CommitEngine(loaded.realtime)
 
     chunks = iter_wav_chunks(
@@ -240,6 +303,7 @@ def replay_file(
         f"[cyan]replay-file[/cyan] frames={len(chunks)} "
         f"chunk_ms={loaded.input.audio.chunk_ms} audio_seconds~={approx_s:.1f}"
     )
+    console.print(f"[cyan]replay-file[/cyan] output_backend={output.__class__.__name__}")
 
     console.print("[cyan]replay-file[/cyan] warming STT model (first run may take a while)")
     stt.reset()
@@ -252,11 +316,13 @@ def replay_file(
         noise_floor_alpha=loaded.realtime.noise_floor_alpha,
         hangover_ms=loaded.realtime.speech_hangover_ms,
     )
+    text_guard = TextGuard()
 
     pending_partial: str | None = None
     last_patch = time.monotonic()
     had_activity = False
     finalized = 0
+    emitted_patch_in_segment = False
 
     for idx, chunk in enumerate(chunks, start=1):
         loop_started = time.monotonic()
@@ -268,16 +334,33 @@ def replay_file(
         partial = stt.ingest(chunk)
         if partial:
             partial = sanitize_transcript_text(partial)
+            partial = text_guard.filter(partial)
         if partial:
             pending_partial = partial
             had_activity = True
 
+        refined = stt.refine(
+            now_monotonic=now,
+            interval_ms=loaded.realtime.accuracy_refresh_ms,
+            min_audio_ms=loaded.realtime.accuracy_min_audio_ms,
+        )
+        if refined:
+            refined = sanitize_transcript_text(refined)
+            refined = text_guard.filter(refined)
+        if refined:
+            pending_partial = refined
+            had_activity = True
+
         patch_interval_s = loaded.realtime.patch_interval_ms / 1000.0
-        if pending_partial is not None and now - last_patch >= patch_interval_s:
+        force_first_patch = pending_partial is not None and not emitted_patch_in_segment
+        if pending_partial is not None and (
+            force_first_patch or now - last_patch >= patch_interval_s
+        ):
             patch = commit_engine.update_partial(pending_partial)
             _apply_patch(output, patch)
             pending_partial = None
             last_patch = now
+            emitted_patch_in_segment = True
 
         silence_ms = speech_gate.silence_ms(now_ms)
         if had_activity and (not speaking) and silence_ms >= loaded.realtime.finalize_on_silence_ms:
@@ -301,6 +384,8 @@ def replay_file(
             stt.reset()
             commit_engine.reset()
             had_activity = False
+            emitted_patch_in_segment = False
+            text_guard = TextGuard()
 
         if realtime_sleep:
             chunk_s = loaded.input.audio.chunk_ms / 1000.0
@@ -327,6 +412,7 @@ def replay_file(
         patch = commit_engine.flush_final(final_text)
         _apply_patch(output, patch)
         finalized += 1
+        emitted_patch_in_segment = False
 
     console.print()
     console.print(

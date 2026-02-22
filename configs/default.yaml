@@ -17,6 +17,8 @@ input:
 stt:
   engine: faster_whisper
   model: small.en
+  partial_model: null
+  final_model: null
   device: cuda
   compute_type: float16
   language: en
@@ -44,6 +46,9 @@ realtime:
   speech_ratio_threshold: 2.2
   noise_floor_alpha: 0.03
   speech_hangover_ms: 350
+  accuracy_refresh_ms: 0
+  accuracy_min_audio_ms: 2500
+  stop_drain_ms: 320
 
 llm:
   engine: ollama
@@ -55,7 +60,7 @@ llm:
     preserve meaning, output only corrected text.
 
 output:
-  engine: wtype
+  engine: auto
   fallback_clipboard: true
   typing_burst_chars: 24
   typing_burst_delay_ms: 8
