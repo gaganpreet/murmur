@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from murmur.plugins.output.base import OutputPlugin
@@ -13,6 +14,7 @@ class MultiFallbackOutput:
         self._active_index = 0
         self._active_backend_name = self.outputs[0][0] if self.outputs else ""
         self._last_error = ""
+        self._reporter: Callable[[str], None] | None = None
 
     def emit(self, text: str) -> None:
         if not text:
@@ -29,7 +31,11 @@ class MultiFallbackOutput:
                 self._last_error = f"{name}: {exc}"
                 continue
             if idx != self._active_index:
-                print(f"[murmur] output fallback -> {name}")
+                previous_name = self.outputs[self._active_index][0]
+                if self._reporter is not None:
+                    self._reporter(
+                        f"output fallback: {previous_name} -> {name} ({self._last_error})"
+                    )
             self._active_index = idx
             self._active_backend_name = name
             return
@@ -58,3 +64,6 @@ class MultiFallbackOutput:
         if not self.outputs:
             return ""
         return self.outputs[0][0]
+
+    def set_reporter(self, reporter: Callable[[str], None] | None) -> None:
+        self._reporter = reporter

@@ -6,7 +6,15 @@ from uuid import uuid4
 
 from murmur.commit.engine import CommitEngine, CommitPatch
 from murmur.config.schema import AppConfig
-from murmur.core.factory import build_audio, build_input, build_llm, build_output, build_stt
+from murmur.core.factory import (
+    build_audio,
+    build_input,
+    build_llm,
+    build_output,
+    build_stt,
+    output_backend_id,
+    resolve_output_backend_order,
+)
 from murmur.core.metrics import SessionMetrics
 from murmur.core.notify import Notifier
 from murmur.core.speech_gate import SpeechGate
@@ -39,6 +47,7 @@ class Orchestrator:
         self._config = config
         self._session_live = False
         self._notifier = Notifier(config.notifications)
+        self._debug_logs = str(config.runtime.log_level).lower() == "debug"
         self._components = RuntimeComponents(
             input=build_input(config),
             audio=build_audio(config),
@@ -47,11 +56,14 @@ class Orchestrator:
             output=build_output(config),
             commit_engine=CommitEngine(config.realtime),
         )
+        if isinstance(self._components.output, MultiFallbackOutput):
+            self._components.output.set_reporter(self._report_output_event)
 
     def run(self) -> None:
         mode = self._config.mode
-        console.print(f"[green]murmur started[/green] mode={mode}")
-        console.print(f"output backend selected: {self._output_backend_label()}")
+        chain = ",".join(resolve_output_backend_order(self._config))
+        console.print(f"[green]murmur started[/green] mode={mode} profile={self._config.profile}")
+        console.print(f"output backend selected: {self._output_backend_label()} (chain: {chain})")
         console.print("toggle hotkey to start/stop capture, Ctrl+C to stop")
 
         self._components.input.start()
@@ -176,7 +188,7 @@ class Orchestrator:
                         hangover_ms=self._config.realtime.speech_hangover_ms,
                     )
 
-                if now - last_report >= 1.0:
+                if self._debug_logs and now - last_report >= 1.0:
                     latency = self._components.metrics.first_token_latency_ms()
                     console.print(
                         f"[dim]capturing[/dim] chunks={chunk_count} "
@@ -276,7 +288,8 @@ class Orchestrator:
         return pending_partial
 
     def _output_backend_label(self) -> str:
-        output = self._components.output
-        if isinstance(output, MultiFallbackOutput):
-            return output.preferred_backend_name or "unknown"
-        return output.__class__.__name__
+        return output_backend_id(self._components.output)
+
+    @staticmethod
+    def _report_output_event(message: str) -> None:
+        console.print(f"[yellow]{message}[/yellow]")

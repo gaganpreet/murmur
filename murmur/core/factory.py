@@ -87,6 +87,24 @@ def resolve_output_backend_order(config: AppConfig) -> list[str]:
     return [f"unsupported:{config.output.engine}"]
 
 
+def output_backend_id(output: OutputPlugin) -> str:
+    if isinstance(output, MultiFallbackOutput):
+        return output.active_backend_name or output.preferred_backend_name or "unknown"
+    if isinstance(output, WtypeOutput):
+        return "wtype"
+    if isinstance(output, EitypeOutput):
+        return "eitype"
+    if isinstance(output, DotoolOutput):
+        return "dotool"
+    if isinstance(output, YdotoolOutput):
+        return "ydotool"
+    if isinstance(output, ClipboardOutput):
+        return "wl-copy"
+    if isinstance(output, StdoutOutput):
+        return "stdout"
+    return output.__class__.__name__.lower()
+
+
 def build_llm(config: AppConfig) -> LlmPlugin:
     if config.llm.engine == "passthrough":
         return PassthroughLlm()

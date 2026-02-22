@@ -18,6 +18,7 @@ from murmur.core.factory import (
     build_llm,
     build_output,
     build_stt,
+    output_backend_id,
     resolve_output_backend_order,
 )
 from murmur.core.orchestrator import Orchestrator
@@ -188,12 +189,12 @@ def output_probe(
     output.emit(text)
 
     if isinstance(output, MultiFallbackOutput):
-        active = output.active_backend_name or "unknown"
+        active = output_backend_id(output)
         console.print(f"active backend: {active}")
         if output.last_error:
             console.print(f"last fallback error: {output.last_error}")
     else:
-        console.print(f"active backend: {output.__class__.__name__}")
+        console.print(f"active backend: {output_backend_id(output)}")
 
 
 def _apply_patch(output: OutputPlugin, patch: CommitPatch) -> None:
@@ -370,7 +371,7 @@ def replay_file(
         f"[cyan]replay-file[/cyan] frames={len(chunks)} "
         f"chunk_ms={loaded.input.audio.chunk_ms} audio_seconds~={approx_s:.1f}"
     )
-    console.print(f"[cyan]replay-file[/cyan] output_backend={output.__class__.__name__}")
+    console.print(f"[cyan]replay-file[/cyan] output_backend={output_backend_id(output)}")
 
     console.print("[cyan]replay-file[/cyan] warming STT model (first run may take a while)")
     stt.reset()
