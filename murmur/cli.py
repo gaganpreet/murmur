@@ -35,6 +35,7 @@ console = Console()
 def _run_doctor() -> int:
     checks = {
         "wtype": shutil.which("wtype") is not None,
+        "eitype": shutil.which("eitype") is not None,
         "dotool": shutil.which("dotool") is not None,
         "ydotool": shutil.which("ydotool") is not None,
         "wl-copy": shutil.which("wl-copy") is not None,
@@ -51,7 +52,13 @@ def _run_doctor() -> int:
         table.add_row(name, f"[{color}]{status}[/{color}]")
 
     console.print(table)
-    output_ok = checks["wtype"] or checks["dotool"] or checks["ydotool"] or checks["wl-copy"]
+    output_ok = (
+        checks["wtype"]
+        or checks["eitype"]
+        or checks["dotool"]
+        or checks["ydotool"]
+        or checks["wl-copy"]
+    )
     core_ok = checks["ollama"]
     return 0 if output_ok and core_ok else 1
 

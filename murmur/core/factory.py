@@ -13,6 +13,7 @@ from murmur.plugins.llm.passthrough import PassthroughLlm
 from murmur.plugins.output.base import OutputPlugin
 from murmur.plugins.output.clipboard_output import ClipboardOutput
 from murmur.plugins.output.dotool_output import DotoolOutput
+from murmur.plugins.output.eitype_output import EitypeOutput
 from murmur.plugins.output.multi_fallback_output import MultiFallbackOutput
 from murmur.plugins.output.stdout_output import StdoutOutput
 from murmur.plugins.output.wtype_output import WtypeOutput
@@ -44,6 +45,8 @@ def build_output(config: AppConfig) -> OutputPlugin:
         backends: list[tuple[str, OutputPlugin]] = []
         if shutil.which("wtype") is not None:
             backends.append(("wtype", WtypeOutput()))
+        if shutil.which("eitype") is not None:
+            backends.append(("eitype", EitypeOutput()))
         if shutil.which("dotool") is not None:
             backends.append(("dotool", DotoolOutput()))
         if shutil.which("ydotool") is not None:
@@ -71,6 +74,8 @@ def resolve_output_backend_order(config: AppConfig) -> list[str]:
         order: list[str] = []
         if shutil.which("wtype") is not None:
             order.append("wtype")
+        if shutil.which("eitype") is not None:
+            order.append("eitype")
         if shutil.which("dotool") is not None:
             order.append("dotool")
         if shutil.which("ydotool") is not None:

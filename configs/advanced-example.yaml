@@ -1,0 +1,37 @@
+profile: balanced
+
+input:
+  hotkey:
+    enabled: true
+    key: KEY_SCROLLLOCK
+    behavior: press_to_pause
+  audio:
+    backend: sounddevice
+    device: default
+    sample_rate: 16000
+    channels: 1
+    chunk_ms: 30
+    preroll_ms: 250
+
+stt:
+  model: tiny.en
+  partial_model: tiny.en
+  final_model: base.en
+  partial_interval_ms: 340
+  min_partial_audio_ms: 320
+  partial_window_s: 2.2
+  beam_size_final: 2
+
+realtime:
+  patch_interval_ms: 240
+  finalize_on_silence_ms: 1000
+  stop_drain_ms: 500
+  accuracy_refresh_ms: 1800
+
+llm:
+  engine: passthrough
+  mode: off
+
+output:
+  engine: auto
+  fallback_clipboard: true

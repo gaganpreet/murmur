@@ -4,6 +4,147 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _profile_defaults(profile: str) -> dict[str, Any]:
+    shared = {
+        "mode": "realtime_assist",
+        "input": {
+            "engine": "evdev",
+            "hotkey": {"enabled": True, "key": "KEY_SCROLLLOCK", "behavior": "press_to_pause"},
+            "audio": {
+                "backend": "sounddevice",
+                "device": "default",
+                "sample_rate": 16000,
+                "channels": 1,
+                "chunk_ms": 30,
+                "preroll_ms": 250,
+            },
+        },
+        "stt": {
+            "engine": "faster_whisper",
+            "device": "auto",
+            "compute_type": "int8",
+            "language": "en",
+            "vad_filter": True,
+            "no_speech_threshold": 0.75,
+            "log_prob_threshold": -0.8,
+            "compression_ratio_threshold": 2.2,
+            "beam_size_partial": 1,
+        },
+        "realtime": {
+            "commit_policy": "stability_gated",
+            "sentence_boundary_finalize": True,
+            "freeze_on_focus_change": True,
+            "silence_rms_threshold": 0.015,
+            "speech_ratio_threshold": 2.8,
+            "noise_floor_alpha": 0.04,
+            "speech_hangover_ms": 420,
+            "accuracy_min_audio_ms": 2200,
+            "stop_drain_ms": 500,
+        },
+        "llm": {
+            "engine": "passthrough",
+            "model": "phi3:mini",
+            "mode": "off",
+            "timeout_ms": 1600,
+            "prompt": (
+                "Clean up dictated text. Fix grammar and punctuation, remove filler words, "
+                "preserve meaning, output only corrected text."
+            ),
+        },
+        "output": {
+            "engine": "auto",
+            "fallback_clipboard": True,
+            "typing_burst_chars": 24,
+            "typing_burst_delay_ms": 8,
+        },
+        "runtime": {"metrics": True, "log_level": "info"},
+    }
+
+    if profile == "fast":
+        return _deep_merge(
+            shared,
+            {
+                "stt": {
+                    "model": "tiny.en",
+                    "partial_model": "tiny.en",
+                    "final_model": "tiny.en",
+                    "partial_interval_ms": 280,
+                    "min_partial_audio_ms": 250,
+                    "partial_window_s": 2.0,
+                    "beam_size_final": 2,
+                },
+                "realtime": {
+                    "stability_threshold": 0.82,
+                    "min_commit_chars": 3,
+                    "max_live_tail_chars": 24,
+                    "max_backspaces_per_patch": 20,
+                    "finalize_on_silence_ms": 900,
+                    "patch_interval_ms": 180,
+                    "accuracy_refresh_ms": 0,
+                },
+            },
+        )
+
+    if profile == "accurate":
+        return _deep_merge(
+            shared,
+            {
+                "stt": {
+                    "model": "small.en",
+                    "partial_model": "tiny.en",
+                    "final_model": "small.en",
+                    "partial_interval_ms": 500,
+                    "min_partial_audio_ms": 450,
+                    "partial_window_s": 2.5,
+                    "beam_size_final": 3,
+                },
+                "realtime": {
+                    "stability_threshold": 0.9,
+                    "min_commit_chars": 8,
+                    "max_live_tail_chars": 24,
+                    "max_backspaces_per_patch": 18,
+                    "finalize_on_silence_ms": 1200,
+                    "patch_interval_ms": 360,
+                    "accuracy_refresh_ms": 1500,
+                },
+            },
+        )
+
+    return _deep_merge(
+        shared,
+        {
+            "stt": {
+                "model": "tiny.en",
+                "partial_model": "tiny.en",
+                "final_model": "base.en",
+                "partial_interval_ms": 340,
+                "min_partial_audio_ms": 320,
+                "partial_window_s": 2.2,
+                "beam_size_final": 2,
+            },
+            "realtime": {
+                "stability_threshold": 0.86,
+                "min_commit_chars": 5,
+                "max_live_tail_chars": 24,
+                "max_backspaces_per_patch": 20,
+                "finalize_on_silence_ms": 1000,
+                "patch_interval_ms": 240,
+                "accuracy_refresh_ms": 1800,
+            },
+        },
+    )
+
+
 @dataclass(slots=True)
 class HotkeyConfig:
     enabled: bool = True
@@ -96,6 +237,7 @@ class RuntimeConfig:
 
 @dataclass(slots=True)
 class AppConfig:
+    profile: str = "balanced"
     mode: str = "realtime_assist"
     input: InputConfig = field(default_factory=InputConfig)
     stt: SttConfig = field(default_factory=SttConfig)
@@ -106,17 +248,24 @@ class AppConfig:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AppConfig:
-        input_raw = raw.get("input", {})
+        profile = str(raw.get("profile", "balanced")).lower()
+        if profile not in {"fast", "balanced", "accurate"}:
+            profile = "balanced"
+
+        merged = _deep_merge(_profile_defaults(profile), raw)
+
+        input_raw = merged.get("input", {})
         hotkey_raw = input_raw.get("hotkey", {})
         audio_raw = input_raw.get("audio", {})
-        stt_raw = raw.get("stt", {})
-        realtime_raw = raw.get("realtime", {})
-        llm_raw = raw.get("llm", {})
-        output_raw = raw.get("output", {})
-        runtime_raw = raw.get("runtime", {})
+        stt_raw = merged.get("stt", {})
+        realtime_raw = merged.get("realtime", {})
+        llm_raw = merged.get("llm", {})
+        output_raw = merged.get("output", {})
+        runtime_raw = merged.get("runtime", {})
 
         return cls(
-            mode=raw.get("mode", "realtime_assist"),
+            profile=profile,
+            mode=merged.get("mode", "realtime_assist"),
             input=InputConfig(
                 engine=input_raw.get("engine", "evdev"),
                 hotkey=HotkeyConfig(

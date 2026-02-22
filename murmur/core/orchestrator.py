@@ -15,6 +15,7 @@ from murmur.plugins.audio.base import AudioPlugin
 from murmur.plugins.input.base import InputPlugin
 from murmur.plugins.llm.base import LlmPlugin
 from murmur.plugins.output.base import OutputPlugin
+from murmur.plugins.output.multi_fallback_output import MultiFallbackOutput
 from murmur.plugins.stt.base import SttPlugin
 from rich.console import Console
 
@@ -48,6 +49,7 @@ class Orchestrator:
     def run(self) -> None:
         mode = self._config.mode
         console.print(f"[green]murmur started[/green] mode={mode}")
+        console.print(f"output backend selected: {self._output_backend_label()}")
         console.print("toggle hotkey to start/stop capture, Ctrl+C to stop")
 
         self._components.input.start()
@@ -262,3 +264,9 @@ class Orchestrator:
                 pending_partial = partial
 
         return pending_partial
+
+    def _output_backend_label(self) -> str:
+        output = self._components.output
+        if isinstance(output, MultiFallbackOutput):
+            return output.preferred_backend_name or "unknown"
+        return output.__class__.__name__

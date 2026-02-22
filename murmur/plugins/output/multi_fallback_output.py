@@ -11,7 +11,7 @@ class MultiFallbackOutput:
 
     def __post_init__(self) -> None:
         self._active_index = 0
-        self._active_backend_name = ""
+        self._active_backend_name = self.outputs[0][0] if self.outputs else ""
         self._last_error = ""
 
     def emit(self, text: str) -> None:
@@ -28,6 +28,8 @@ class MultiFallbackOutput:
             except Exception as exc:
                 self._last_error = f"{name}: {exc}"
                 continue
+            if idx != self._active_index:
+                print(f"[murmur] output fallback -> {name}")
             self._active_index = idx
             self._active_backend_name = name
             return
@@ -50,3 +52,9 @@ class MultiFallbackOutput:
     @property
     def last_error(self) -> str:
         return self._last_error
+
+    @property
+    def preferred_backend_name(self) -> str:
+        if not self.outputs:
+            return ""
+        return self.outputs[0][0]

@@ -1,0 +1,11 @@
+profile: balanced
+
+input:
+  hotkey:
+    enabled: true
+    key: KEY_SCROLLLOCK
+    behavior: press_to_pause
+
+output:
+  engine: auto
+  fallback_clipboard: true
